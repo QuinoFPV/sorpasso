@@ -36,7 +36,7 @@ body.touch #pad { display: flex; }
 </head>
 <body>
 <div id="cab"><div id="screen"><canvas id="cv" aria-label="Schermo di gioco"></canvas></div></div>
-<div id="bar"><button type="button" id="bPause">Pausa</button><button type="button" id="bSound">Suoni: sì</button></div>
+<div id="bar"><button type="button" id="bPause">Pausa</button><button type="button" id="bSound">Suoni: sì</button><button type="button" id="bTilt" hidden>Inclina: sì</button></div>
 <div id="pad" aria-label="Comandi">
   <div class="stick">
     <button type="button" class="dir" data-k="l" aria-label="Sinistra">◀</button>
@@ -217,7 +217,7 @@ function resetRun(demo) {
   dist = 0; score = 0; lives = 3; fuel = 100; stage = 0; stageT = 0; speed = demo ? 120 : 0; px = center(0); vx = 0; spinT = 0; invT = 0; deadT = 0;
   traffic = []; items = []; parts = []; passed = 0; banner = demo ? null : { s: "TAPPA 1 - " + STAGES[0].name, t: 2.5 }; spawnT = 1; itemT = 2; outOfFuel = false;
 }
-function startGame() { audio(); sfx.coin(); resetRun(false); mode = "play"; paused = false; syncPause(); }
+function startGame() { tiltStart(); audio(); sfx.coin(); resetRun(false); mode = "play"; paused = false; syncPause(); }
 resetRun(true);
 
 const maxSpeed = () => 150 + stage * 12;
@@ -276,7 +276,7 @@ function update(dt) {
     let target = center(dist);
     for (const k of traffic) { const y = sy(k.d); if (y < PY && y > PY - 70) { const kx = center(k.d) + k.off * half(k.d, stage); if (Math.abs(kx - px) < 14) target = kx + (kx > center(dist) ? -22 : 22); } }
     steer = Math.max(-1, Math.min(1, (target - px) / 8));
-  } else { steer = (keys.r ? 1 : 0) - (keys.l ? 1 : 0); brake = keys.b; }
+  } else { steer = Math.max(-1, Math.min(1, (keys.r ? 1 : 0) - (keys.l ? 1 : 0) + tiltSteer())); brake = keys.b; }
   if (spinT > 0) { spinT -= dt; steer = 0; brake = false; }
   const mx = maxSpeed();
   if (outOfFuel) speed = Math.max(0, speed - 40 * dt);
@@ -461,7 +461,7 @@ function drawAttract() {
     c.drawImage(SPR.can, 26, 132); c.fillStyle = "#0a0a10"; c.fillRect(110, 143, 10, 5);
   }
   if (Math.floor(flash * 2) % 2 === 0) text(document.body.classList.contains("touch") ? "TOCCA PER GIOCARE" : "PREMI INVIO", W / 2, 172, "#fff", 1, "c");
-  text("INSERISCI GETTONE", W / 2, 186, "#888", 1, "c");
+  if (tiltOn) text("INCLINA PER STERZARE", W / 2, 186, "#7fd", 1, "c"); else text("INSERISCI GETTONE", W / 2, 186, "#888", 1, "c");
 }
 const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 function drawOver() {
@@ -545,11 +545,43 @@ cv.addEventListener("pointerdown", (e) => {
 ["pointerup", "pointercancel"].forEach((ev) => cv.addEventListener(ev, (e) => { const k = held.get(e.pointerId); if (k) { keys[k] = false; held.delete(e.pointerId); } }));
 const bP = document.getElementById("bPause"), bS = document.getElementById("bSound");
 function syncPause() { bP.textContent = paused ? "Riprendi" : "Pausa"; }
-function togglePause() { if (mode !== "play") return; paused = !paused; last = performance.now(); syncPause(); if (paused) engine(false, 0); }
+function togglePause() { if (mode !== "play") return; paused = !paused; if (!paused) tilt0 = null; last = performance.now(); syncPause(); if (paused) engine(false, 0); }
 bP.addEventListener("click", togglePause);
 bS.textContent = "Suoni: " + (soundOn ? "sì" : "no");
 bS.addEventListener("click", () => { soundOn = !soundOn; store.set("sound", soundOn); bS.textContent = "Suoni: " + (soundOn ? "sì" : "no"); if (!soundOn) engine(false, 0); else sfx.tick(); });
 document.addEventListener("gesturestart", (e) => e.preventDefault());
+
+// ——— Tilt steering: lean the phone left / right ———
+const bT = document.getElementById("bTilt"), isTouch = document.body.classList.contains("touch");
+let tiltOn = isTouch && store.get("tilt", true), tiltRaw = null, tilt0 = null, tiltS = 0, tiltListening = false;
+function tiltAngle(e) {
+  const a = (screen.orientation && typeof screen.orientation.angle === "number") ? screen.orientation.angle : (window.orientation || 0);
+  if (a === 90) return e.beta; if (a === -90 || a === 270) return -e.beta; if (a === 180) return -e.gamma; return e.gamma;
+}
+function onTilt(e) { if (e.gamma == null) return; tiltRaw = tiltAngle(e); }
+function listenTilt() { if (!tiltListening) { addEventListener("deviceorientation", onTilt); tiltListening = true; } }
+function tiltStart() {
+  tilt0 = null;
+  if (!tiltOn) return;
+  const D = window.DeviceOrientationEvent;
+  if (D && typeof D.requestPermission === "function") {
+    D.requestPermission().then((r) => { if (r === "granted") listenTilt(); else { tiltOn = false; store.set("tilt", false); syncTilt(); } }).catch(() => {});
+  } else if (D) listenTilt();
+}
+function tiltSteer() {
+  if (!tiltOn || tiltRaw == null || mode !== "play" || paused) return 0;
+  if (tilt0 == null) tilt0 = Math.max(-25, Math.min(25, tiltRaw));        // "straight" = how you hold it at the start
+  let d = tiltRaw - tilt0;
+  d = Math.abs(d) < 3 ? 0 : d - Math.sign(d) * 3;                           // small dead zone
+  tiltS += (Math.max(-1, Math.min(1, d / 16)) - tiltS) * .35;               // smooth
+  return tiltS;
+}
+function syncTilt() { bT.textContent = "Inclina: " + (tiltOn ? "sì" : "no"); }
+if (isTouch && window.DeviceOrientationEvent) {
+  bT.hidden = false; syncTilt();
+  bT.addEventListener("click", () => { tiltOn = !tiltOn; store.set("tilt", tiltOn); syncTilt(); if (tiltOn) tiltStart(); });
+  if (tiltOn && typeof DeviceOrientationEvent.requestPermission !== "function") listenTilt();
+}
 
 if ("serviceWorker" in navigator && /github\.io$|^localhost$|^127\.0\.0\.1$/.test(location.hostname)) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
