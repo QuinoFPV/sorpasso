@@ -558,16 +558,22 @@ function tiltAngle(e) {
   const a = (screen.orientation && typeof screen.orientation.angle === "number") ? screen.orientation.angle : (window.orientation || 0);
   if (a === 90) return e.beta; if (a === -90 || a === 270) return -e.beta; if (a === 180) return -e.gamma; return e.gamma;
 }
-function onTilt(e) { if (e.gamma == null) return; tiltRaw = tiltAngle(e); }
-function listenTilt() { if (!tiltListening) { addEventListener("deviceorientation", onTilt); tiltListening = true; } }
-function tiltStart() {
-  tilt0 = null;
-  if (!tiltOn) return;
+function onTilt(e) { if (e.gamma == null) return; tiltRaw = tiltAngle(e); if (!tiltSeen) { tiltSeen = true; syncTilt(); } }
+function listenTilt() { if (!tiltListening) { addEventListener("deviceorientation", onTilt); tiltListening = true; setTimeout(() => { tiltWaited = true; syncTilt(); }, 1500); } }
+let tiltAsking = false, tiltSeen = false, tiltWaited = false;
+function askTilt() {                       // must run inside a click / touchend: iOS refuses it on pointerdown
+  if (!tiltOn || tiltListening || tiltAsking) return;
   const D = window.DeviceOrientationEvent;
-  if (D && typeof D.requestPermission === "function") {
-    D.requestPermission().then((r) => { if (r === "granted") listenTilt(); else { tiltOn = false; store.set("tilt", false); syncTilt(); } }).catch(() => {});
-  } else if (D) listenTilt();
+  if (!D) return;
+  if (typeof D.requestPermission !== "function") { listenTilt(); syncTilt(); return; }
+  tiltAsking = true;
+  D.requestPermission().then((r) => {
+    tiltAsking = false;
+    if (r === "granted") listenTilt(); else { tiltOn = false; store.set("tilt", false); }
+    syncTilt();
+  }).catch(() => { tiltAsking = false; syncTilt(); });
 }
+function tiltStart() { tilt0 = null; }
 function tiltSteer() {
   if (!tiltOn || tiltRaw == null || mode !== "play" || paused) return 0;
   if (tilt0 == null) tilt0 = Math.max(-25, Math.min(25, tiltRaw));        // "straight" = how you hold it at the start
@@ -576,10 +582,12 @@ function tiltSteer() {
   tiltS += (Math.max(-1, Math.min(1, d / 16)) - tiltS) * .35;               // smooth
   return tiltS;
 }
-function syncTilt() { bT.textContent = "Inclina: " + (tiltOn ? "sì" : "no"); }
+function syncTilt() { bT.textContent = "Inclina: " + (!tiltOn ? "no" : !tiltListening ? "tocca qui" : (tiltSeen || !tiltWaited) ? "sì" : "non va"); }
 if (isTouch && window.DeviceOrientationEvent) {
   bT.hidden = false; syncTilt();
-  bT.addEventListener("click", () => { tiltOn = !tiltOn; store.set("tilt", tiltOn); syncTilt(); if (tiltOn) tiltStart(); });
+  bT.addEventListener("click", () => { if (tiltOn && !tiltListening) { askTilt(); return; } tiltOn = !tiltOn; store.set("tilt", tiltOn); tilt0 = null; syncTilt(); askTilt(); });
+  // any tap on the page (finger lifted) can carry the permission request
+  ["touchend", "click"].forEach((ev) => document.addEventListener(ev, (e) => { if (e.target !== bT) askTilt(); }, true));
   if (tiltOn && typeof DeviceOrientationEvent.requestPermission !== "function") listenTilt();
 }
 
